@@ -1,0 +1,492 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  File,
+  FileCode2,
+  FileImage,
+  FileText,
+  Folder,
+  FolderOpen,
+  Terminal,
+} from "lucide-react";
+import { formatBytes, formatTimestamp } from "../lib/api";
+import type { ClipboardState, FileEntry, SortDirection, SortField } from "../types/explorer";
+
+interface FileListProps {
+  entries: FileEntry[];
+  selectedPaths: string[];
+  clipboard: ClipboardState | null;
+  sortField: SortField;
+  sortDirection: SortDirection;
+  loading: boolean;
+  error: string | null;
+  isMac: boolean;
+  onSelect: (paths: string[]) => void;
+  onOpen: (entry: FileEntry) => void;
+  onOpenInNewTab: (path: string) => void;
+  onGoUp: () => void;
+  onSort: (field: SortField) => void;
+  onRename: (path: string, newName: string) => Promise<void>;
+  onCut: () => void;
+  onCopy: () => void;
+  onPaste: () => void;
+  onTrash: (paths: string[]) => void;
+  onOpenTerminalHere: (dirPath: string) => void;
+  currentPath: string;
+}
+
+const CODE_EXTS = new Set(["ts", "tsx", "js", "jsx", "rs", "py", "json", "toml", "yml", "yaml", "css", "html", "sh", "ps1"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp"]);
+const TEXT_EXTS = new Set(["md", "txt", "log", "csv"]);
+
+function EntryIcon({ entry }: { entry: FileEntry }) {
+  if (entry.isDir) return <Folder size={16} className="entry-icon folder" />;
+  if (CODE_EXTS.has(entry.extension)) return <FileCode2 size={16} className="entry-icon code" />;
+  if (IMAGE_EXTS.has(entry.extension)) return <FileImage size={16} className="entry-icon image" />;
+  if (TEXT_EXTS.has(entry.extension)) return <FileText size={16} className="entry-icon text" />;
+  return <File size={16} className="entry-icon" />;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  entry: FileEntry | null;
+}
+
+export function FileList({
+  entries,
+  selectedPaths,
+  clipboard,
+  sortField,
+  sortDirection,
+  loading,
+  error,
+  isMac,
+  onSelect,
+  onOpen,
+  onOpenInNewTab,
+  onGoUp,
+  onSort,
+  onRename,
+  onCut,
+  onCopy,
+  onPaste,
+  onTrash,
+  onOpenTerminalHere,
+  currentPath,
+}: FileListProps) {
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const lastAnchorRef = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  const selectedSet = new Set(selectedPaths);
+  const cutSet = new Set(clipboard?.mode === "cut" ? clipboard.paths : []);
+
+  useEffect(() => {
+    if (renamingPath) {
+      requestAnimationFrame(() => {
+        const input = renameInputRef.current;
+        if (!input) return;
+        input.focus();
+        const dotIdx = renameDraft.lastIndexOf(".");
+        if (dotIdx > 0) {
+          input.setSelectionRange(0, dotIdx);
+        } else {
+          input.select();
+        }
+      });
+    }
+  }, [renamingPath]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [contextMenu]);
+
+  const startRename = (entry: FileEntry) => {
+    setRenamingPath(entry.path);
+    setRenameDraft(entry.name);
+  };
+
+  const commitRename = async () => {
+    if (!renamingPath) return;
+    const targetPath = renamingPath;
+    const nextName = renameDraft.trim();
+    setRenamingPath(null);
+    if (!nextName) return;
+    try {
+      await onRename(targetPath, nextName);
+    } catch {
+      // handled via status / error
+    }
+  };
+
+  const handleRowClick = (entry: FileEntry, idx: number, e: React.MouseEvent) => {
+    const modKey = isMac ? e.metaKey : e.ctrlKey;
+    if (e.shiftKey && lastAnchorRef.current) {
+      const anchorIdx = entries.findIndex((it) => it.path === lastAnchorRef.current);
+      if (anchorIdx !== -1) {
+        const [start, end] = anchorIdx < idx ? [anchorIdx, idx] : [idx, anchorIdx];
+        onSelect(entries.slice(start, end + 1).map((it) => it.path));
+        return;
+      }
+    }
+    if (modKey) {
+      if (selectedSet.has(entry.path)) {
+        onSelect(selectedPaths.filter((p) => p !== entry.path));
+      } else {
+        onSelect([...selectedPaths, entry.path]);
+      }
+      lastAnchorRef.current = entry.path;
+      return;
+    }
+    onSelect([entry.path]);
+    lastAnchorRef.current = entry.path;
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (renamingPath) return;
+
+    const modKey = isMac ? e.metaKey : e.ctrlKey;
+
+    if (e.key === "ArrowDown" && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (entries.length === 0) return;
+      const lastSelected = selectedPaths[selectedPaths.length - 1];
+      const curIdx = entries.findIndex((it) => it.path === lastSelected);
+      const nextIdx = curIdx < 0 ? 0 : Math.min(entries.length - 1, curIdx + 1);
+      onSelect([entries[nextIdx].path]);
+      lastAnchorRef.current = entries[nextIdx].path;
+      return;
+    }
+
+    if (e.key === "ArrowUp" && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (entries.length === 0) return;
+      const lastSelected = selectedPaths[selectedPaths.length - 1];
+      const curIdx = entries.findIndex((it) => it.path === lastSelected);
+      const nextIdx = curIdx <= 0 ? 0 : curIdx - 1;
+      onSelect([entries[nextIdx].path]);
+      lastAnchorRef.current = entries[nextIdx].path;
+      return;
+    }
+
+    if (
+      e.key === "Backspace" && !isMac ||
+      (e.altKey && e.key === "ArrowUp") ||
+      (isMac && e.metaKey && e.key === "ArrowUp")
+    ) {
+      e.preventDefault();
+      onGoUp();
+      return;
+    }
+
+    if (e.key === "Enter" || (isMac && e.metaKey && e.key === "ArrowDown")) {
+      if (selectedPaths.length === 1) {
+        const item = entries.find((it) => it.path === selectedPaths[0]);
+        if (item) {
+          e.preventDefault();
+          onOpen(item);
+        }
+      }
+      return;
+    }
+
+    if (e.key === "F2" && selectedPaths.length === 1) {
+      const item = entries.find((it) => it.path === selectedPaths[0]);
+      if (item) {
+        e.preventDefault();
+        startRename(item);
+      }
+      return;
+    }
+
+    if (modKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      onSelect(entries.map((it) => it.path));
+      return;
+    }
+
+    if (modKey && e.key.toLowerCase() === "x") {
+      e.preventDefault();
+      onCut();
+      return;
+    }
+
+    if (modKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      onCopy();
+      return;
+    }
+
+    if (modKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      onPaste();
+      return;
+    }
+
+    if (e.key === "Delete" || (isMac && e.metaKey && e.key === "Backspace")) {
+      if (selectedPaths.length > 0) {
+        e.preventDefault();
+        onTrash(selectedPaths);
+      }
+    }
+  };
+
+  const renderSortIcon = (field: SortField) => {
+    if (sortField !== field) return null;
+    return sortDirection === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />;
+  };
+
+  return (
+    <div
+      ref={listRef}
+      className="file-list-container"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setContextMenu({ x: e.clientX, y: e.clientY, entry: null });
+      }}
+    >
+      <div className="file-list-header">
+        <button type="button" className="col-header col-name" onClick={() => onSort("name")}>
+          <span>Name</span>
+          {renderSortIcon("name")}
+        </button>
+        <button
+          type="button"
+          className="col-header col-modified"
+          onClick={() => onSort("modifiedMs")}
+        >
+          <span>Date modified</span>
+          {renderSortIcon("modifiedMs")}
+        </button>
+        <button
+          type="button"
+          className="col-header col-type"
+          onClick={() => onSort("extension")}
+        >
+          <span>Type</span>
+          {renderSortIcon("extension")}
+        </button>
+        <button type="button" className="col-header col-size" onClick={() => onSort("size")}>
+          <span>Size</span>
+          {renderSortIcon("size")}
+        </button>
+      </div>
+
+      <div className="file-list-body" onClick={() => onSelect([])}>
+        {error && <div className="list-banner error">{error}</div>}
+        {loading && entries.length === 0 && (
+          <div className="list-banner">Loading directory...</div>
+        )}
+        {!loading && !error && entries.length === 0 && (
+          <div className="list-banner">This folder is empty.</div>
+        )}
+
+        {entries.map((entry, idx) => {
+          const isSelected = selectedSet.has(entry.path);
+          const isCut = cutSet.has(entry.path);
+          const isRenaming = renamingPath === entry.path;
+
+          return (
+            <div
+              key={entry.path}
+              className={`file-row ${isSelected ? "selected" : ""} ${
+                entry.isHidden ? "hidden-entry" : ""
+              } ${isCut ? "cut-entry" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                listRef.current?.focus();
+                handleRowClick(entry, idx, e);
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onOpen(entry);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!selectedSet.has(entry.path)) {
+                  onSelect([entry.path]);
+                }
+                setContextMenu({ x: e.clientX, y: e.clientY, entry });
+              }}
+            >
+              <div className="cell col-name">
+                <EntryIcon entry={entry} />
+                {isRenaming ? (
+                  <input
+                    ref={renameInputRef}
+                    className="rename-input"
+                    value={renameDraft}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitRename();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setRenamingPath(null);
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="entry-name">{entry.name}</span>
+                )}
+              </div>
+              <div className="cell col-modified">{formatTimestamp(entry.modifiedMs)}</div>
+              <div className="cell col-type">
+                {entry.isDir
+                  ? "File folder"
+                  : entry.extension
+                    ? `${entry.extension.toUpperCase()} File`
+                    : "File"}
+              </div>
+              <div className="cell col-size">
+                {entry.isDir ? "" : formatBytes(entry.size)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {contextMenu && (
+        <div
+          className="context-menu"
+          style={{ top: contextMenu.y, left: contextMenu.x }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.entry && (
+            <>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onOpen(contextMenu.entry!);
+                  setContextMenu(null);
+                }}
+              >
+                <FolderOpen size={14} />
+                <span>Open</span>
+              </button>
+              {contextMenu.entry.isDir && (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    onOpenInNewTab(contextMenu.entry!.path);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Open in New Tab</span>
+                </button>
+              )}
+              <div className="ctx-sep" />
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onCut();
+                  setContextMenu(null);
+                }}
+              >
+                <span>Cut</span>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onCopy();
+                  setContextMenu(null);
+                }}
+              >
+                <span>Copy</span>
+              </button>
+            </>
+          )}
+          {clipboard && clipboard.paths.length > 0 && (
+            <button
+              type="button"
+              className="ctx-item"
+              onClick={() => {
+                onPaste();
+                setContextMenu(null);
+              }}
+            >
+              <span>Paste ({clipboard.paths.length})</span>
+            </button>
+          )}
+          {contextMenu.entry && (
+            <>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  startRename(contextMenu.entry!);
+                  setContextMenu(null);
+                }}
+              >
+                <span>Rename (F2)</span>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  navigator.clipboard?.writeText(contextMenu.entry!.path);
+                  setContextMenu(null);
+                }}
+              >
+                <span>Copy Full Path</span>
+              </button>
+            </>
+          )}
+          <div className="ctx-sep" />
+          <button
+            type="button"
+            className="ctx-item"
+            onClick={() => {
+              const targetDir = contextMenu.entry?.isDir
+                ? contextMenu.entry.path
+                : currentPath;
+              onOpenTerminalHere(targetDir);
+              setContextMenu(null);
+            }}
+          >
+            <Terminal size={14} />
+            <span>cd Terminal Here</span>
+          </button>
+          {contextMenu.entry && (
+            <>
+              <div className="ctx-sep" />
+              <button
+                type="button"
+                className="ctx-item danger"
+                onClick={() => {
+                  onTrash(selectedPaths.length > 0 ? selectedPaths : [contextMenu.entry!.path]);
+                  setContextMenu(null);
+                }}
+              >
+                <span>Move to Trash</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
