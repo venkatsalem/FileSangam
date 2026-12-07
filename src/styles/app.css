@@ -144,6 +144,10 @@ button:disabled {
   flex-shrink: 0;
 }
 
+.tab-icon.editor {
+  color: var(--accent);
+}
+
 .tab-title {
   flex: 1;
   overflow: hidden;
@@ -152,19 +156,33 @@ button:disabled {
   font-size: 12px;
 }
 
+.tab-dirty-dot {
+  color: var(--folder-color);
+  font-size: 11px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
 .tab-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  color: var(--text-muted);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.tab-item.active .tab-close {
+  color: var(--text-primary);
 }
 
 .tab-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
+  background: rgba(248, 113, 113, 0.22);
+  color: var(--danger);
 }
 
 .tab-add {
@@ -370,6 +388,59 @@ button:disabled {
   padding: 4px 8px;
 }
 
+.sidebar-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 4px;
+}
+
+.sidebar-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--text-secondary);
+}
+
+.sidebar-add-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.quick-row {
+  justify-content: flex-start;
+}
+
+.quick-row .sidebar-label {
+  flex: 1;
+}
+
+.quick-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+.quick-row:hover .quick-remove-btn {
+  opacity: 1;
+}
+
+.quick-remove-btn:hover {
+  background: rgba(248, 113, 113, 0.22);
+  color: var(--danger);
+}
+
 .sidebar-row {
   display: flex;
   align-items: center;
@@ -564,6 +635,30 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1;
+}
+
+.row-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.file-row:hover .row-edit-btn,
+.file-row.selected .row-edit-btn {
+  opacity: 1;
+}
+
+.row-edit-btn:hover {
+  background: var(--bg-selected);
+  color: var(--accent);
 }
 
 .rename-input {
@@ -586,6 +681,33 @@ button:disabled {
 
 .list-banner.error {
   color: var(--danger);
+}
+
+.typeahead-pill {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  font-size: 12px;
+}
+
+.typeahead-label {
+  color: var(--text-secondary);
+}
+
+.typeahead-query {
+  color: var(--accent);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-weight: 600;
 }
 
 /* Context Menu */
@@ -826,4 +948,170 @@ button:disabled {
 
 .btn-primary:hover {
   filter: brightness(1.08);
+}
+
+.modal-desc {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.danger-text {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.danger-text:hover {
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--danger);
+}
+
+/* Editor Pane */
+.editor-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-app);
+}
+
+.editor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 38px;
+  padding: 0 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.editor-file-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.editor-file-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.editor-filename {
+  font-weight: 600;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.editor-filepath {
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-unsaved-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--folder-color);
+  flex-shrink: 0;
+}
+
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.editor-dropdown-wrap {
+  position: relative;
+}
+
+.editor-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 120;
+  min-width: 225px;
+  padding: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.editor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.editor-btn:not(:disabled):hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.editor-btn.primary.dirty {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: #ffffff;
+}
+
+.editor-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.editor-gutter {
+  width: 50px;
+  padding: 10px 8px 10px 4px;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: right;
+  overflow: hidden;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.editor-line-num {
+  height: 19.375px;
+}
+
+.editor-textarea {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  padding: 10px 14px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+  user-select: text;
 }

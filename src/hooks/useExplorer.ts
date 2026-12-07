@@ -10,8 +10,10 @@ import {
   listRoots,
   moveEntries,
   openEntry,
+  readTextFile,
   renameEntry,
   trashEntries,
+  writeTextFile,
   type PlatformKind,
 } from "../lib/api";
 import type {
@@ -24,6 +26,8 @@ import type {
   TabState,
 } from "../types/explorer";
 
+const QUICK_ACCESS_STORAGE_KEY = "filesangam.quickAccess.v1";
+
 let tabCounter = 1;
 
 function makeTabId(): string {
@@ -33,6 +37,7 @@ function makeTabId(): string {
 function createEmptyTab(path: string): TabState {
   return {
     id: makeTabId(),
+    kind: "explorer",
     title: folderTitleFromPath(path),
     path,
     parent: null,
@@ -45,6 +50,43 @@ function createEmptyTab(path: string): TabState {
     loading: false,
     error: null,
   };
+}
+
+function createEditorTab(filePath: string): TabState {
+  return {
+    id: makeTabId(),
+    kind: "editor",
+    title: folderTitleFromPath(filePath),
+    path: filePath,
+    parent: null,
+    segments: [],
+    entries: [],
+    history: [],
+    historyIndex: -1,
+    selectedPaths: [],
+    filter: "",
+    loading: true,
+    error: null,
+    editorContent: "",
+    editorSavedContent: "",
+    editorDirty: false,
+    editorSaving: false,
+  };
+}
+
+function samePath(a: string, b: string, platform: PlatformKind): boolean {
+  if (platform === "windows") {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return a === b;
+}
+
+function saveQuickAccessToStorage(items: QuickAccessEntry[]): void {
+  try {
+    localStorage.setItem(QUICK_ACCESS_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function useExplorer() {
@@ -62,10 +104,18 @@ export function useExplorer() {
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
 
+  const platformRef = useRef(platform);
+  platformRef.current = platform;
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId]
   );
+
+  const activeExplorerTab = useMemo(() => {
+    if (activeTab.kind === "explorer") return activeTab;
+    return tabs.find((t) => t.kind === "explorer") ?? activeTab;
+  }, [activeTab, tabs]);
 
   const showHiddenRef = useRef(showHidden);
   showHiddenRef.current = showHidden;
@@ -112,6 +162,7 @@ export function useExplorer() {
 
             return {
               ...t,
+              kind: "explorer",
               path: listing.path,
               title: folderTitleFromPath(listing.path),
               parent: listing.parent,
@@ -140,17 +191,57 @@ export function useExplorer() {
     let cancelled = false;
     (async () => {
       try {
-        const [plat, qa, rts] = await Promise.all([
+        const [plat, defaultQa, rts] = await Promise.all([
           getPlatform(),
           getQuickAccess(),
           listRoots(),
         ]);
         if (cancelled) return;
         setPlatform(plat);
-        setQuickAccess(qa);
         setRoots(rts);
 
-        const initialPath = qa[0]?.path || rts[0]?.path || ".";
+        const homeDefault = defaultQa.find((q) => q.icon === "home") ?? defaultQa[0];
+        const normalizedDefaults: QuickAccessEntry[] = defaultQa.map((q) => ({
+          ...q,
+          locked: q.icon === "home",
+        }));
+
+        let finalQa = normalizedDefaults;
+        try {
+          const savedRaw = localStorage.getItem(QUICK_ACCESS_STORAGE_KEY);
+          if (savedRaw) {
+            const parsed = JSON.parse(savedRaw);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              const validSaved: QuickAccessEntry[] = parsed
+                .filter(
+                  (item): item is QuickAccessEntry =>
+                    Boolean(item && typeof item.path === "string" && typeof item.name === "string")
+                )
+                .map((item) => ({
+                  name: item.name,
+                  path: item.path,
+                  icon: item.icon || "folder",
+                  locked: item.icon === "home",
+                }));
+
+              if (homeDefault) {
+                const withoutHome = validSaved.filter(
+                  (q) => q.icon !== "home" && !samePath(q.path, homeDefault.path, plat)
+                );
+                finalQa = [{ ...homeDefault, locked: true }, ...withoutHome];
+              } else if (validSaved.length > 0) {
+                finalQa = validSaved;
+              }
+            }
+          }
+        } catch {
+          finalQa = normalizedDefaults;
+        }
+
+        setQuickAccess(finalQa);
+        saveQuickAccessToStorage(finalQa);
+
+        const initialPath = homeDefault?.path || finalQa[0]?.path || rts[0]?.path || ".";
         const firstTabId = tabsRef.current[0].id;
         await loadDirectoryIntoTab(firstTabId, initialPath, { pushHistory: true });
       } catch (err) {
@@ -166,9 +257,67 @@ export function useExplorer() {
     };
   }, [loadDirectoryIntoTab]);
 
+  const addQuickAccess = useCallback(
+    async (dirPath: string, customName?: string) => {
+      const listing = await listDir(dirPath, false, true);
+      const resolvedPath = listing.path;
+      const plat = platformRef.current;
+
+      setQuickAccess((prev) => {
+        if (prev.some((item) => samePath(item.path, resolvedPath, plat))) {
+          flashStatus(`"${folderTitleFromPath(resolvedPath)}" is already in Quick Access`);
+          return prev;
+        }
+        const entry: QuickAccessEntry = {
+          name: customName?.trim() || folderTitleFromPath(resolvedPath),
+          path: resolvedPath,
+          icon: "folder",
+          locked: false,
+        };
+        const next = [...prev, entry];
+        saveQuickAccessToStorage(next);
+        flashStatus(`Pinned "${entry.name}" to Quick Access`);
+        return next;
+      });
+    },
+    [flashStatus]
+  );
+
+  const removeQuickAccess = useCallback(
+    (path: string) => {
+      const plat = platformRef.current;
+      setQuickAccess((prev) => {
+        const target = prev.find((item) => samePath(item.path, path, plat));
+        if (!target || target.locked || target.icon === "home") {
+          return prev;
+        }
+        const next = prev.filter((item) => !samePath(item.path, path, plat));
+        saveQuickAccessToStorage(next);
+        flashStatus(`Removed "${target.name}" from Quick Access`);
+        return next;
+      });
+    },
+    [flashStatus]
+  );
+
   const navigateTo = useCallback(
-    async (path: string, tabId = activeTabId) => {
-      await loadDirectoryIntoTab(tabId, path, { pushHistory: true });
+    async (path: string, tabId?: string) => {
+      const current = tabsRef.current.find((t) => t.id === (tabId ?? activeTabId));
+      if (current && current.kind === "explorer") {
+        await loadDirectoryIntoTab(current.id, path, { pushHistory: true });
+        return;
+      }
+
+      const existingExplorer = tabsRef.current.find((t) => t.kind === "explorer");
+      if (existingExplorer) {
+        setActiveTabId(existingExplorer.id);
+        await loadDirectoryIntoTab(existingExplorer.id, path, { pushHistory: true });
+      } else {
+        const newTab = createEmptyTab(path);
+        setTabs((prev) => [...prev, newTab]);
+        setActiveTabId(newTab.id);
+        await loadDirectoryIntoTab(newTab.id, path, { pushHistory: true });
+      }
     },
     [activeTabId, loadDirectoryIntoTab]
   );
@@ -176,7 +325,7 @@ export function useExplorer() {
   const refresh = useCallback(
     async (tabId = activeTabId, selectPaths?: string[]) => {
       const target = tabsRef.current.find((t) => t.id === tabId);
-      if (!target || !target.path) return;
+      if (!target || !target.path || target.kind !== "explorer") return;
       await loadDirectoryIntoTab(tabId, target.path, {
         pushHistory: false,
         selectPaths: selectPaths ?? target.selectedPaths,
@@ -187,7 +336,7 @@ export function useExplorer() {
 
   const goBack = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeTabId);
-    if (!tab || tab.historyIndex <= 0) return;
+    if (!tab || tab.kind !== "explorer" || tab.historyIndex <= 0) return;
     const nextIdx = tab.historyIndex - 1;
     const nextPath = tab.history[nextIdx];
     setTabs((prev) =>
@@ -198,7 +347,7 @@ export function useExplorer() {
 
   const goForward = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeTabId);
-    if (!tab || tab.historyIndex >= tab.history.length - 1) return;
+    if (!tab || tab.kind !== "explorer" || tab.historyIndex >= tab.history.length - 1) return;
     const nextIdx = tab.historyIndex + 1;
     const nextPath = tab.history[nextIdx];
     setTabs((prev) =>
@@ -209,7 +358,7 @@ export function useExplorer() {
 
   const goUp = useCallback(async () => {
     const tab = tabsRef.current.find((t) => t.id === activeTabId);
-    if (!tab || !tab.parent) return;
+    if (!tab || tab.kind !== "explorer" || !tab.parent) return;
     const prevFolder = tab.path;
     await loadDirectoryIntoTab(tab.id, tab.parent, {
       pushHistory: true,
@@ -221,7 +370,7 @@ export function useExplorer() {
     const next = !showHiddenRef.current;
     setShowHidden(next);
     const tab = tabsRef.current.find((t) => t.id === activeTabId);
-    if (tab?.path) {
+    if (tab?.kind === "explorer" && tab.path) {
       await loadDirectoryIntoTab(tab.id, tab.path, {
         pushHistory: false,
         hiddenOverride: next,
@@ -231,9 +380,12 @@ export function useExplorer() {
 
   const addTab = useCallback(
     async (initialPath?: string) => {
+      const currentExplorer =
+        tabsRef.current.find((t) => t.id === activeTabId && t.kind === "explorer") ??
+        tabsRef.current.find((t) => t.kind === "explorer");
       const targetPath =
         initialPath ||
-        tabsRef.current.find((t) => t.id === activeTabId)?.path ||
+        currentExplorer?.path ||
         quickAccess[0]?.path ||
         roots[0]?.path ||
         ".";
@@ -259,6 +411,132 @@ export function useExplorer() {
       });
     },
     [activeTabId]
+  );
+
+  const openFileForEdit = useCallback(
+    async (filePath: string) => {
+      const plat = platformRef.current;
+      const existing = tabsRef.current.find(
+        (t) => t.kind === "editor" && samePath(t.path, filePath, plat)
+      );
+      if (existing) {
+        setActiveTabId(existing.id);
+        return;
+      }
+
+      const newTab = createEditorTab(filePath);
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newTab.id);
+
+      try {
+        const content = await readTextFile(filePath);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === newTab.id
+              ? {
+                  ...t,
+                  loading: false,
+                  error: null,
+                  editorContent: content,
+                  editorSavedContent: content,
+                  editorDirty: false,
+                }
+              : t
+          )
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === newTab.id ? { ...t, loading: false, error: message } : t
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const updateEditorContent = useCallback((tabId: string, nextContent: string) => {
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== tabId || t.kind !== "editor") return t;
+        return {
+          ...t,
+          editorContent: nextContent,
+          editorDirty: nextContent !== (t.editorSavedContent ?? ""),
+        };
+      })
+    );
+  }, []);
+
+  const saveEditorTab = useCallback(
+    async (tabId: string): Promise<boolean> => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== "editor") return false;
+
+      const contentToSave = tab.editorContent ?? "";
+      setTabs((prev) =>
+        prev.map((t) => (t.id === tabId ? { ...t, editorSaving: true, error: null } : t))
+      );
+
+      try {
+        await writeTextFile(tab.path, contentToSave);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  editorSaving: false,
+                  editorSavedContent: contentToSave,
+                  editorDirty: false,
+                  error: null,
+                }
+              : t
+          )
+        );
+        flashStatus(`Saved "${tab.title}"`);
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId ? { ...t, editorSaving: false, error: message } : t
+          )
+        );
+        flashStatus(message);
+        return false;
+      }
+    },
+    [flashStatus]
+  );
+
+  const revertEditorTab = useCallback(
+    async (tabId: string) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== "editor") return;
+      try {
+        const content = await readTextFile(tab.path);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  loading: false,
+                  error: null,
+                  editorContent: content,
+                  editorSavedContent: content,
+                  editorDirty: false,
+                }
+              : t
+          )
+        );
+        flashStatus(`Reverted "${tab.title}"`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        flashStatus(message);
+      }
+    },
+    [flashStatus]
   );
 
   const setFilter = useCallback(
@@ -298,7 +576,6 @@ export function useExplorer() {
       : activeTab.entries;
 
     const sorted = [...filtered].sort((a, b) => {
-      // Folders always first (Windows Explorer behavior)
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
 
       let cmp = 0;
@@ -340,31 +617,33 @@ export function useExplorer() {
 
   const createFolderAction = useCallback(
     async (name: string) => {
-      if (!activeTab.path) return;
-      const created = await createDir(activeTab.path, name);
-      await refresh(activeTab.id, [created]);
+      const targetDir = activeExplorerTab.path;
+      if (!targetDir) return;
+      const created = await createDir(targetDir, name);
+      await refresh(activeExplorerTab.id, [created]);
       flashStatus(`Created folder "${name}"`);
     },
-    [activeTab.id, activeTab.path, flashStatus, refresh]
+    [activeExplorerTab.id, activeExplorerTab.path, flashStatus, refresh]
   );
 
   const createFileAction = useCallback(
     async (name: string) => {
-      if (!activeTab.path) return;
-      const created = await createFile(activeTab.path, name);
-      await refresh(activeTab.id, [created]);
+      const targetDir = activeExplorerTab.path;
+      if (!targetDir) return;
+      const created = await createFile(targetDir, name);
+      await refresh(activeExplorerTab.id, [created]);
       flashStatus(`Created file "${name}"`);
     },
-    [activeTab.id, activeTab.path, flashStatus, refresh]
+    [activeExplorerTab.id, activeExplorerTab.path, flashStatus, refresh]
   );
 
   const renameAction = useCallback(
     async (path: string, newName: string) => {
       const updated = await renameEntry(path, newName);
-      await refresh(activeTab.id, [updated]);
+      await refresh(activeExplorerTab.id, [updated]);
       flashStatus(`Renamed to "${newName}"`);
     },
-    [activeTab.id, flashStatus, refresh]
+    [activeExplorerTab.id, flashStatus, refresh]
   );
 
   const copySelection = useCallback(() => {
@@ -380,23 +659,23 @@ export function useExplorer() {
   }, [activeTab.selectedPaths, flashStatus]);
 
   const pasteClipboard = useCallback(async () => {
-    if (!clipboard || clipboard.paths.length === 0 || !activeTab.path) return;
+    if (!clipboard || clipboard.paths.length === 0 || !activeExplorerTab.path) return;
     try {
       const created =
         clipboard.mode === "copy"
-          ? await copyEntries(clipboard.paths, activeTab.path)
-          : await moveEntries(clipboard.paths, activeTab.path);
+          ? await copyEntries(clipboard.paths, activeExplorerTab.path)
+          : await moveEntries(clipboard.paths, activeExplorerTab.path);
       if (clipboard.mode === "cut") {
         setClipboard(null);
       }
-      await refresh(activeTab.id, created);
+      await refresh(activeExplorerTab.id, created);
       flashStatus(
         `${clipboard.mode === "copy" ? "Copied" : "Moved"} ${created.length} item(s)`
       );
     } catch (err) {
       flashStatus(err instanceof Error ? err.message : String(err));
     }
-  }, [activeTab.id, activeTab.path, clipboard, flashStatus, refresh]);
+  }, [activeExplorerTab.id, activeExplorerTab.path, clipboard, flashStatus, refresh]);
 
   const trashSelection = useCallback(
     async (pathsToTrash?: string[]) => {
@@ -404,13 +683,13 @@ export function useExplorer() {
       if (targets.length === 0) return;
       try {
         await trashEntries(targets);
-        await refresh(activeTab.id, []);
+        await refresh(activeExplorerTab.id, []);
         flashStatus(`Moved ${targets.length} item(s) to Trash`);
       } catch (err) {
         flashStatus(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeTab.id, activeTab.selectedPaths, flashStatus, refresh]
+    [activeExplorerTab.id, activeTab.selectedPaths, flashStatus, refresh]
   );
 
   return {
@@ -419,6 +698,7 @@ export function useExplorer() {
     roots,
     tabs,
     activeTab,
+    activeExplorerTab,
     visibleEntries,
     showHidden,
     sortField,
@@ -427,6 +707,8 @@ export function useExplorer() {
     statusMessage,
     flashStatus,
     setActiveTabId,
+    addQuickAccess,
+    removeQuickAccess,
     navigateTo,
     refresh,
     goBack,
@@ -435,6 +717,10 @@ export function useExplorer() {
     toggleShowHidden,
     addTab,
     closeTab,
+    openFileForEdit,
+    updateEditorContent,
+    saveEditorTab,
+    revertEditorTab,
     setFilter,
     setSelectedPaths,
     toggleSort,

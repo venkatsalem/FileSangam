@@ -9,6 +9,8 @@ import {
   HardDrive,
   Home,
   Monitor,
+  Plus,
+  X,
 } from "lucide-react";
 import { listDir } from "../lib/api";
 import type { FileEntry, QuickAccessEntry, RootEntry } from "../types/explorer";
@@ -19,6 +21,8 @@ interface SidebarProps {
   currentPath: string;
   showHidden: boolean;
   onNavigate: (path: string) => void;
+  onRequestAddQuickAccess: () => void;
+  onRemoveQuickAccess: (path: string) => void;
 }
 
 function QuickIcon({ kind }: { kind: string }) {
@@ -142,28 +146,11 @@ export function Sidebar({
   currentPath,
   showHidden,
   onNavigate,
+  onRequestAddQuickAccess,
+  onRemoveQuickAccess,
 }: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Navigation Pane">
-      <div className="sidebar-section">
-        <div className="sidebar-heading">Quick Access</div>
-        {quickAccess.map((item) => {
-          const isCurrent = currentPath.toLowerCase() === item.path.toLowerCase();
-          return (
-            <button
-              key={item.path}
-              type="button"
-              className={`sidebar-row ${isCurrent ? "active" : ""}`}
-              onClick={() => onNavigate(item.path)}
-              title={item.path}
-            >
-              <QuickIcon kind={item.icon} />
-              <span className="sidebar-label">{item.name}</span>
-            </button>
-          );
-        })}
-      </div>
-
       <div className="sidebar-section">
         <div className="sidebar-heading">Drives &amp; Tree</div>
         {roots.map((root) => (
@@ -178,6 +165,51 @@ export function Sidebar({
             onNavigate={onNavigate}
           />
         ))}
+      </div>
+
+      <div className="sidebar-section">
+        <div className="sidebar-heading-row">
+          <span className="sidebar-heading">Quick Access</span>
+          <button
+            type="button"
+            className="sidebar-add-btn"
+            onClick={onRequestAddQuickAccess}
+            title="Add directory to Quick Access"
+            aria-label="Add directory to Quick Access"
+          >
+            <Plus size={13} strokeWidth={2.5} />
+          </button>
+        </div>
+
+        {quickAccess.map((item) => {
+          const isCurrent = currentPath.toLowerCase() === item.path.toLowerCase();
+          const isLocked = Boolean(item.locked) || item.icon === "home";
+          return (
+            <div
+              key={item.path}
+              className={`sidebar-row quick-row ${isCurrent ? "active" : ""}`}
+              onClick={() => onNavigate(item.path)}
+              title={item.path}
+            >
+              <QuickIcon kind={item.icon} />
+              <span className="sidebar-label">{item.name}</span>
+              {!isLocked && (
+                <button
+                  type="button"
+                  className="quick-remove-btn"
+                  aria-label={`Remove ${item.name} from Quick Access`}
+                  title={`Remove ${item.name} from Quick Access`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemoveQuickAccess(item.path);
+                  }}
+                >
+                  <X size={12} strokeWidth={2.5} />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
     </aside>
   );

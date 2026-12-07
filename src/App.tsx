@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { EditorPane } from "./components/EditorPane";
 import { FileList } from "./components/FileList";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBar } from "./components/StatusBar";
@@ -6,9 +7,17 @@ import { TabBar } from "./components/TabBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { Toolbar } from "./components/Toolbar";
 import { useExplorer } from "./hooks/useExplorer";
+import {
+  isTauriRuntime,
+  listExternalApps,
+  openEntry,
+  openWithApp,
+  revealInOsExplorer,
+  type ExternalApp,
+} from "./lib/api";
 
 interface PromptDialogState {
-  kind: "folder" | "file";
+  kind: "folder" | "file" | "quickAccess";
   title: string;
   defaultValue: string;
 }
@@ -16,19 +25,31 @@ interface PromptDialogState {
 export function App() {
   const explorer = useExplorer();
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [terminalOpen, setTerminalOpen] = useState<boolean>(true);
+  const [terminalOpen, setTerminalOpen] = useState<boolean>(false);
+  const [externalApps, setExternalApps] = useState<ExternalApp[]>([]);
   const [focusAddressSignal, setFocusAddressSignal] = useState(0);
   const [focusFilterSignal, setFocusFilterSignal] = useState(0);
+  const [focusListSignal, setFocusListSignal] = useState(0);
   const [cdSignal, setCdSignal] = useState<{ path: string; seq: number } | null>(null);
   const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
   const [promptValue, setPromptValue] = useState("");
   const [promptError, setPromptError] = useState<string | null>(null);
+  const [unsavedCloseTabId, setUnsavedCloseTabId] = useState<string | null>(null);
 
   const isMac = explorer.platform === "macos";
+  const isEditorActive = explorer.activeTab.kind === "editor";
+  const explorerTab = explorer.activeExplorerTab;
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    listExternalApps()
+      .then((apps) => setExternalApps(apps))
+      .catch(() => {});
+  }, []);
 
   const openCreatePrompt = useCallback((kind: "folder" | "file") => {
     const defaultValue = kind === "folder" ? "New Folder" : "untitled.txt";
@@ -41,19 +62,45 @@ export function App() {
     });
   }, []);
 
-  const submitCreatePrompt = async () => {
+  const openQuickAccessPrompt = useCallback(() => {
+    const defaultValue = explorerTab.path || "";
+    setPromptValue(defaultValue);
+    setPromptError(null);
+    setPromptDialog({
+      kind: "quickAccess",
+      title: "Add Directory to Quick Access",
+      defaultValue,
+    });
+  }, [explorerTab.path]);
+
+  const submitPrompt = async () => {
     if (!promptDialog) return;
     try {
       if (promptDialog.kind === "folder") {
         await explorer.createFolderAction(promptValue);
-      } else {
+      } else if (promptDialog.kind === "file") {
         await explorer.createFileAction(promptValue);
+      } else {
+        await explorer.addQuickAccess(promptValue);
       }
       setPromptDialog(null);
     } catch (err) {
       setPromptError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const requestCloseTab = useCallback(
+    (tabId: string) => {
+      if (explorer.tabs.length <= 1) return;
+      const target = explorer.tabs.find((t) => t.id === tabId);
+      if (target && target.kind === "editor" && target.editorDirty) {
+        setUnsavedCloseTabId(tabId);
+        return;
+      }
+      explorer.closeTab(tabId);
+    },
+    [explorer]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -67,6 +114,14 @@ export function App() {
         return;
       }
 
+      if (modKey && e.key.toLowerCase() === "s" && explorer.activeTab.kind === "editor") {
+        e.preventDefault();
+        if (explorer.activeTab.editorDirty && !explorer.activeTab.editorSaving) {
+          explorer.saveEditorTab(explorer.activeTab.id);
+        }
+        return;
+      }
+
       if (modKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         explorer.addTab();
@@ -75,7 +130,7 @@ export function App() {
 
       if (modKey && e.key.toLowerCase() === "w" && explorer.tabs.length > 1) {
         e.preventDefault();
-        explorer.closeTab(explorer.activeTab.id);
+        requestCloseTab(explorer.activeTab.id);
         return;
       }
 
@@ -85,7 +140,7 @@ export function App() {
         return;
       }
 
-      if (modKey && e.key.toLowerCase() === "f") {
+      if (modKey && e.key.toLowerCase() === "f" && explorer.activeTab.kind === "explorer") {
         e.preventDefault();
         setFocusFilterSignal((n) => n + 1);
         return;
@@ -133,12 +188,42 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [explorer, isMac, openCreatePrompt]);
+  }, [explorer, isMac, openCreatePrompt, requestCloseTab]);
 
   const handleOpenTerminalHere = useCallback((dirPath: string) => {
     setTerminalOpen(true);
     setCdSignal((prev) => ({ path: dirPath, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
+
+  const handleFocusFileList = useCallback(
+    (selectFirst: boolean) => {
+      if (selectFirst && explorer.visibleEntries.length > 0) {
+        const visibleSet = new Set(explorer.visibleEntries.map((e) => e.path));
+        const hasVisibleSelection = explorer.activeTab.selectedPaths.some((p) =>
+          visibleSet.has(p)
+        );
+        if (!hasVisibleSelection) {
+          explorer.setSelectedPaths([explorer.visibleEntries[0].path]);
+        }
+      }
+      setFocusListSignal((n) => n + 1);
+    },
+    [explorer]
+  );
+
+  const handleRevealParentFolder = useCallback(() => {
+    const filePath = explorer.activeTab.path;
+    const sepIdx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+    if (sepIdx > 0) {
+      let dir = filePath.slice(0, sepIdx);
+      if (/^[A-Za-z]:$/.test(dir)) dir += "\\";
+      explorer.navigateTo(dir);
+    }
+  }, [explorer]);
+
+  const unsavedTab = unsavedCloseTabId
+    ? explorer.tabs.find((t) => t.id === unsavedCloseTabId) ?? null
+    : null;
 
   return (
     <div className="app-shell">
@@ -146,20 +231,21 @@ export function App() {
         tabs={explorer.tabs}
         activeTabId={explorer.activeTab.id}
         onSelectTab={explorer.setActiveTabId}
-        onCloseTab={explorer.closeTab}
+        onCloseTab={requestCloseTab}
         onAddTab={() => explorer.addTab()}
       />
 
       <Toolbar
-        currentPath={explorer.activeTab.path}
-        segments={explorer.activeTab.segments}
-        canGoBack={explorer.activeTab.historyIndex > 0}
+        currentPath={explorerTab.path}
+        segments={explorerTab.segments}
+        canGoBack={!isEditorActive && explorerTab.historyIndex > 0}
         canGoForward={
-          explorer.activeTab.historyIndex >= 0 &&
-          explorer.activeTab.historyIndex < explorer.activeTab.history.length - 1
+          !isEditorActive &&
+          explorerTab.historyIndex >= 0 &&
+          explorerTab.historyIndex < explorerTab.history.length - 1
         }
-        canGoUp={Boolean(explorer.activeTab.parent)}
-        filter={explorer.activeTab.filter}
+        canGoUp={!isEditorActive && Boolean(explorerTab.parent)}
+        filter={explorerTab.filter}
         showHidden={explorer.showHidden}
         terminalOpen={terminalOpen}
         theme={theme}
@@ -177,6 +263,7 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         onNewFolder={() => openCreatePrompt("folder")}
         onNewFile={() => openCreatePrompt("file")}
+        onFocusFileList={handleFocusFileList}
       />
 
       <div className="workspace-split">
@@ -184,38 +271,83 @@ export function App() {
           <Sidebar
             quickAccess={explorer.quickAccess}
             roots={explorer.roots}
-            currentPath={explorer.activeTab.path}
+            currentPath={explorerTab.path}
             showHidden={explorer.showHidden}
             onNavigate={(p) => explorer.navigateTo(p)}
+            onRequestAddQuickAccess={openQuickAccessPrompt}
+            onRemoveQuickAccess={explorer.removeQuickAccess}
           />
 
-          <FileList
-            entries={explorer.visibleEntries}
-            selectedPaths={explorer.activeTab.selectedPaths}
-            clipboard={explorer.clipboard}
-            sortField={explorer.sortField}
-            sortDirection={explorer.sortDirection}
-            loading={explorer.activeTab.loading}
-            error={explorer.activeTab.error}
-            isMac={isMac}
-            currentPath={explorer.activeTab.path}
-            onSelect={explorer.setSelectedPaths}
-            onOpen={explorer.openItem}
-            onOpenInNewTab={(p) => explorer.addTab(p)}
-            onGoUp={explorer.goUp}
-            onSort={explorer.toggleSort}
-            onRename={explorer.renameAction}
-            onCut={explorer.cutSelection}
-            onCopy={explorer.copySelection}
-            onPaste={explorer.pasteClipboard}
-            onTrash={explorer.trashSelection}
-            onOpenTerminalHere={handleOpenTerminalHere}
-          />
+          {isEditorActive ? (
+            <EditorPane
+              path={explorer.activeTab.path}
+              title={explorer.activeTab.title}
+              content={explorer.activeTab.editorContent ?? ""}
+              dirty={Boolean(explorer.activeTab.editorDirty)}
+              saving={Boolean(explorer.activeTab.editorSaving)}
+              loading={explorer.activeTab.loading}
+              error={explorer.activeTab.error}
+              isMac={isMac}
+              externalApps={externalApps}
+              onChange={(next) =>
+                explorer.updateEditorContent(explorer.activeTab.id, next)
+              }
+              onSave={() => explorer.saveEditorTab(explorer.activeTab.id)}
+              onRevert={() => explorer.revertEditorTab(explorer.activeTab.id)}
+              onRevealFolder={handleRevealParentFolder}
+              onRevealInOs={() => {
+                revealInOsExplorer(explorer.activeTab.path).catch((err) => {
+                  explorer.flashStatus(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              onOpenDefault={() => {
+                openEntry(explorer.activeTab.path).catch((err) => {
+                  explorer.flashStatus(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              onOpenWithApp={(app) => {
+                openWithApp(explorer.activeTab.path, app.id, app.path).catch((err) => {
+                  explorer.flashStatus(err instanceof Error ? err.message : String(err));
+                });
+              }}
+            />
+          ) : (
+            <FileList
+              entries={explorer.visibleEntries}
+              selectedPaths={explorer.activeTab.selectedPaths}
+              clipboard={explorer.clipboard}
+              sortField={explorer.sortField}
+              sortDirection={explorer.sortDirection}
+              loading={explorer.activeTab.loading}
+              error={explorer.activeTab.error}
+              isMac={isMac}
+              currentPath={explorer.activeTab.path}
+              onSelect={explorer.setSelectedPaths}
+              onOpen={explorer.openItem}
+              onOpenInNewTab={(p) => explorer.addTab(p)}
+              onGoUp={explorer.goUp}
+              onSort={explorer.toggleSort}
+              onRename={explorer.renameAction}
+              onCut={explorer.cutSelection}
+              onCopy={explorer.copySelection}
+              onPaste={explorer.pasteClipboard}
+              onTrash={explorer.trashSelection}
+              onOpenTerminalHere={handleOpenTerminalHere}
+              onEditFile={explorer.openFileForEdit}
+              onFocusFilter={() => setFocusFilterSignal((n) => n + 1)}
+              focusListSignal={focusListSignal}
+              onPinQuickAccess={(dirPath) => {
+                explorer.addQuickAccess(dirPath).catch((err) => {
+                  explorer.flashStatus(err instanceof Error ? err.message : String(err));
+                });
+              }}
+            />
+          )}
         </div>
 
         <TerminalPane
           visible={terminalOpen}
-          cwd={explorer.activeTab.path}
+          cwd={explorerTab.path}
           platform={explorer.platform}
           theme={theme}
           cdSignal={cdSignal}
@@ -224,8 +356,8 @@ export function App() {
       </div>
 
       <StatusBar
-        entries={explorer.visibleEntries}
-        selectedPaths={explorer.activeTab.selectedPaths}
+        entries={isEditorActive ? [] : explorer.visibleEntries}
+        selectedPaths={isEditorActive ? [] : explorer.activeTab.selectedPaths}
         currentPath={explorer.activeTab.path}
         statusMessage={explorer.statusMessage}
       />
@@ -238,11 +370,14 @@ export function App() {
               autoFocus
               className="modal-input"
               value={promptValue}
+              placeholder={
+                promptDialog.kind === "quickAccess" ? "Enter directory path..." : undefined
+              }
               onChange={(e) => setPromptValue(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
-                  submitCreatePrompt();
+                  submitPrompt();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   setPromptDialog(null);
@@ -258,8 +393,53 @@ export function App() {
               >
                 Cancel
               </button>
-              <button type="button" className="btn-primary" onClick={submitCreatePrompt}>
-                Create
+              <button type="button" className="btn-primary" onClick={submitPrompt}>
+                {promptDialog.kind === "quickAccess" ? "Pin" : "Create"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {unsavedTab && (
+        <div className="modal-backdrop" onClick={() => setUnsavedCloseTabId(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3>Unsaved Changes</h3>
+            <p className="modal-desc">
+              Save changes to <strong>{unsavedTab.title}</strong> before closing?
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setUnsavedCloseTabId(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-secondary danger-text"
+                onClick={() => {
+                  const id = unsavedTab.id;
+                  setUnsavedCloseTabId(null);
+                  explorer.closeTab(id);
+                }}
+              >
+                Don&apos;t Save
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={async () => {
+                  const id = unsavedTab.id;
+                  const saved = await explorer.saveEditorTab(id);
+                  if (saved) {
+                    setUnsavedCloseTabId(null);
+                    explorer.closeTab(id);
+                  }
+                }}
+              >
+                Save
               </button>
             </div>
           </div>

@@ -19,6 +19,7 @@ export interface QuickAccessEntry {
   name: string;
   path: string;
   icon: string;
+  locked?: boolean;
 }
 
 export interface PathSegment {
@@ -38,6 +39,7 @@ export type SortDirection = "asc" | "desc";
 
 export interface TabState {
   id: string;
+  kind: "explorer" | "editor";
   title: string;
   path: string;
   parent: string | null;
@@ -49,6 +51,10 @@ export interface TabState {
   filter: string;
   loading: boolean;
   error: string | null;
+  editorContent?: string;
+  editorSavedContent?: string;
+  editorDirty?: boolean;
+  editorSaving?: boolean;
 }
 
 export interface ClipboardState {

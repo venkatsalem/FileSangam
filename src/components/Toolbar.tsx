@@ -40,6 +40,7 @@ interface ToolbarProps {
   onToggleTheme: () => void;
   onNewFolder: () => void;
   onNewFile: () => void;
+  onFocusFileList: (selectFirst: boolean) => void;
 }
 
 export function Toolbar({
@@ -66,6 +67,7 @@ export function Toolbar({
   onToggleTheme,
   onNewFolder,
   onNewFile,
+  onFocusFileList,
 }: ToolbarProps) {
   const [editingPath, setEditingPath] = useState(false);
   const [draftPath, setDraftPath] = useState(currentPath);
@@ -209,11 +211,18 @@ export function Toolbar({
           className="filter-input"
           value={filter}
           onChange={(e) => onFilterChange(e.target.value)}
-          placeholder="Filter..."
+          placeholder={isMac ? "Filter (Cmd+F or /)" : "Filter (Ctrl+F or /)"}
           aria-label="Filter current folder"
           onKeyDown={(e) => {
-            if (e.key === "Escape" && filter) {
-              onFilterChange("");
+            if (e.key === "ArrowDown" || e.key === "Enter") {
+              e.preventDefault();
+              onFocusFileList(true);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              if (filter) {
+                onFilterChange("");
+              }
+              onFocusFileList(false);
             }
           }}
         />

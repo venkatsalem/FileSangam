@@ -8,6 +8,8 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Pencil,
+  Pin,
   Terminal,
 } from "lucide-react";
 import { formatBytes, formatTimestamp } from "../lib/api";
@@ -33,6 +35,10 @@ interface FileListProps {
   onPaste: () => void;
   onTrash: (paths: string[]) => void;
   onOpenTerminalHere: (dirPath: string) => void;
+  onEditFile: (filePath: string) => void;
+  onPinQuickAccess: (dirPath: string) => void;
+  onFocusFilter: () => void;
+  focusListSignal: number;
   currentPath: string;
 }
 
@@ -74,14 +80,21 @@ export function FileList({
   onPaste,
   onTrash,
   onOpenTerminalHere,
+  onEditFile,
+  onPinQuickAccess,
+  onFocusFilter,
+  focusListSignal,
   currentPath,
 }: FileListProps) {
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [typeAheadQuery, setTypeAheadQuery] = useState("");
   const lastAnchorRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const typeAheadTimerRef = useRef<number | null>(null);
 
   const selectedSet = new Set(selectedPaths);
   const cutSet = new Set(clipboard?.mode === "cut" ? clipboard.paths : []);
@@ -112,6 +125,34 @@ export function FileList({
       window.removeEventListener("blur", close);
     };
   }, [contextMenu]);
+
+  useEffect(() => {
+    setTypeAheadQuery("");
+    if (typeAheadTimerRef.current !== null) {
+      window.clearTimeout(typeAheadTimerRef.current);
+      typeAheadTimerRef.current = null;
+    }
+  }, [currentPath]);
+
+  useEffect(() => {
+    return () => {
+      if (typeAheadTimerRef.current !== null) {
+        window.clearTimeout(typeAheadTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focusListSignal > 0) {
+      listRef.current?.focus();
+    }
+  }, [focusListSignal]);
+
+  useEffect(() => {
+    const lastSelected = selectedPaths[selectedPaths.length - 1];
+    if (!lastSelected) return;
+    rowRefs.current.get(lastSelected)?.scrollIntoView({ block: "nearest" });
+  }, [selectedPaths]);
 
   const startRename = (entry: FileEntry) => {
     setRenamingPath(entry.path);
@@ -211,6 +252,15 @@ export function FileList({
       return;
     }
 
+    if (modKey && e.key.toLowerCase() === "e" && selectedPaths.length === 1) {
+      const item = entries.find((it) => it.path === selectedPaths[0]);
+      if (item && !item.isDir) {
+        e.preventDefault();
+        onEditFile(item.path);
+      }
+      return;
+    }
+
     if (modKey && e.key.toLowerCase() === "a") {
       e.preventDefault();
       onSelect(entries.map((it) => it.path));
@@ -239,6 +289,67 @@ export function FileList({
       if (selectedPaths.length > 0) {
         e.preventDefault();
         onTrash(selectedPaths);
+      }
+      return;
+    }
+
+    if (e.key === "Escape" && typeAheadQuery) {
+      e.preventDefault();
+      setTypeAheadQuery("");
+      if (typeAheadTimerRef.current !== null) {
+        window.clearTimeout(typeAheadTimerRef.current);
+        typeAheadTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "/") {
+        e.preventDefault();
+        setTypeAheadQuery("");
+        onFocusFilter();
+        return;
+      }
+
+      if (e.key.length === 1 && (e.key !== " " || typeAheadQuery.length > 0)) {
+        e.preventDefault();
+        const ch = e.key.toLowerCase();
+
+        if (typeAheadTimerRef.current !== null) {
+          window.clearTimeout(typeAheadTimerRef.current);
+        }
+        typeAheadTimerRef.current = window.setTimeout(() => {
+          setTypeAheadQuery("");
+          typeAheadTimerRef.current = null;
+        }, 1100);
+
+        let match: FileEntry | undefined;
+        let nextQuery = typeAheadQuery + ch;
+
+        if (typeAheadQuery.length === 1 && typeAheadQuery === ch) {
+          nextQuery = ch;
+          const lastSelected = selectedPaths[selectedPaths.length - 1];
+          const curIdx = entries.findIndex((it) => it.path === lastSelected);
+          if (entries.length > 0) {
+            for (let offset = 1; offset <= entries.length; offset++) {
+              const candidate = entries[(Math.max(-1, curIdx) + offset) % entries.length];
+              if (candidate.name.toLowerCase().startsWith(ch)) {
+                match = candidate;
+                break;
+              }
+            }
+          }
+        } else {
+          match =
+            entries.find((it) => it.name.toLowerCase().startsWith(nextQuery)) ??
+            entries.find((it) => it.name.toLowerCase().includes(nextQuery));
+        }
+
+        setTypeAheadQuery(nextQuery);
+        if (match) {
+          onSelect([match.path]);
+          lastAnchorRef.current = match.path;
+        }
       }
     }
   };
@@ -303,6 +414,13 @@ export function FileList({
           return (
             <div
               key={entry.path}
+              ref={(el) => {
+                if (el) {
+                  rowRefs.current.set(entry.path, el);
+                } else {
+                  rowRefs.current.delete(entry.path);
+                }
+              }}
               className={`file-row ${isSelected ? "selected" : ""} ${
                 entry.isHidden ? "hidden-entry" : ""
               } ${isCut ? "cut-entry" : ""}`}
@@ -348,6 +466,20 @@ export function FileList({
                 ) : (
                   <span className="entry-name">{entry.name}</span>
                 )}
+                {!entry.isDir && !isRenaming && (
+                  <button
+                    type="button"
+                    className="row-edit-btn"
+                    title="Edit in Tab (Ctrl/Cmd+E)"
+                    aria-label={`Edit ${entry.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditFile(entry.path);
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
               </div>
               <div className="cell col-modified">{formatTimestamp(entry.modifiedMs)}</div>
               <div className="cell col-type">
@@ -373,6 +505,19 @@ export function FileList({
         >
           {contextMenu.entry && (
             <>
+              {!contextMenu.entry.isDir && (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    onEditFile(contextMenu.entry!.path);
+                    setContextMenu(null);
+                  }}
+                >
+                  <Pencil size={14} />
+                  <span>Edit in Tab</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="ctx-item"
@@ -385,16 +530,29 @@ export function FileList({
                 <span>Open</span>
               </button>
               {contextMenu.entry.isDir && (
-                <button
-                  type="button"
-                  className="ctx-item"
-                  onClick={() => {
-                    onOpenInNewTab(contextMenu.entry!.path);
-                    setContextMenu(null);
-                  }}
-                >
-                  <span>Open in New Tab</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onClick={() => {
+                      onOpenInNewTab(contextMenu.entry!.path);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Open in New Tab</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onClick={() => {
+                      onPinQuickAccess(contextMenu.entry!.path);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <Pin size={14} />
+                    <span>Pin to Quick Access</span>
+                  </button>
+                </>
               )}
               <div className="ctx-sep" />
               <button
@@ -485,6 +643,13 @@ export function FileList({
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {typeAheadQuery && (
+        <div className="typeahead-pill" aria-live="polite">
+          <span className="typeahead-label">Jump:</span>
+          <span className="typeahead-query">{typeAheadQuery}</span>
         </div>
       )}
     </div>

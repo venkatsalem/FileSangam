@@ -537,6 +537,253 @@ pub fn open_entry(path: String) -> Result<(), String> {
     open::that(&path).map_err(|e| format!("Failed to open '{}': {}", path, e))
 }
 
+const MAX_EDITABLE_BYTES: u64 = 5 * 1024 * 1024;
+
+#[tauri::command]
+pub fn read_text_file(path: String) -> Result<String, String> {
+    let target = Path::new(&path);
+    if !target.exists() {
+        return Err(format!("File does not exist: {}", path));
+    }
+    if !target.is_file() {
+        return Err(format!("Path is not a file: {}", path));
+    }
+    let meta = fs::metadata(target).map_err(|e| format!("Failed to inspect '{}': {}", path, e))?;
+    if meta.len() > MAX_EDITABLE_BYTES {
+        return Err("File is too large for quick edit (max 5 MB)".to_string());
+    }
+    let bytes = fs::read(target).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
+    if bytes.contains(&0) {
+        return Err("Cannot edit binary or non-UTF-8 file".to_string());
+    }
+    String::from_utf8(bytes).map_err(|_| "Cannot edit binary or non-UTF-8 file".to_string())
+}
+
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if target.exists() && !target.is_file() {
+        return Err(format!("Path is not a regular file: {}", path));
+    }
+    fs::write(target, content.as_bytes()).map_err(|e| format!("Failed to save '{}': {}", path, e))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalApp {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[tauri::command]
+pub fn list_external_apps() -> Vec<ExternalApp> {
+    #[allow(unused_mut)]
+    let mut apps = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let program_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+
+        let mut candidates: Vec<(&str, &str, Vec<PathBuf>)> = Vec::new();
+
+        let mut vscode_paths = Vec::new();
+        if let Some(ref lad) = local_app_data {
+            vscode_paths.push(lad.join(r"Programs\Microsoft VS Code\Code.exe"));
+        }
+        if let Some(ref pf) = program_files {
+            vscode_paths.push(pf.join(r"Microsoft VS Code\Code.exe"));
+        }
+        candidates.push(("vscode", "Visual Studio Code", vscode_paths));
+
+        let mut cursor_paths = Vec::new();
+        if let Some(ref lad) = local_app_data {
+            cursor_paths.push(lad.join(r"Programs\cursor\Cursor.exe"));
+        }
+        candidates.push(("cursor", "Cursor", cursor_paths));
+
+        let mut npp_paths = Vec::new();
+        if let Some(ref pf) = program_files {
+            npp_paths.push(pf.join(r"Notepad++\notepad++.exe"));
+        }
+        if let Some(ref pf86) = program_files_x86 {
+            npp_paths.push(pf86.join(r"Notepad++\notepad++.exe"));
+        }
+        candidates.push(("notepadpp", "Notepad++", npp_paths));
+
+        let mut sublime_paths = Vec::new();
+        if let Some(ref pf) = program_files {
+            sublime_paths.push(pf.join(r"Sublime Text\sublime_text.exe"));
+            sublime_paths.push(pf.join(r"Sublime Text 3\sublime_text.exe"));
+        }
+        candidates.push(("sublime", "Sublime Text", sublime_paths));
+
+        let mut zed_paths = Vec::new();
+        if let Some(ref lad) = local_app_data {
+            zed_paths.push(lad.join(r"Programs\Zed\Zed.exe"));
+        }
+        candidates.push(("zed", "Zed", zed_paths));
+
+        for (id, name, paths) in candidates {
+            if let Some(found) = paths.into_iter().find(|p| p.is_file()) {
+                apps.push(ExternalApp {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    path: found.to_string_lossy().to_string(),
+                });
+            }
+        }
+
+        let notepad_path = PathBuf::from(r"C:\Windows\System32\notepad.exe");
+        apps.push(ExternalApp {
+            id: "notepad".to_string(),
+            name: "Notepad".to_string(),
+            path: if notepad_path.is_file() {
+                notepad_path.to_string_lossy().to_string()
+            } else {
+                "notepad.exe".to_string()
+            },
+        });
+
+        apps.push(ExternalApp {
+            id: "windows-open-with".to_string(),
+            name: "Choose another app...".to_string(),
+            path: "rundll32.exe".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut bases = vec![
+            PathBuf::from("/System/Applications"),
+            PathBuf::from("/Applications"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            bases.push(home.join("Applications"));
+        }
+
+        let mac_candidates = [
+            ("textedit", "TextEdit", "TextEdit.app"),
+            ("vscode", "Visual Studio Code", "Visual Studio Code.app"),
+            ("cursor", "Cursor", "Cursor.app"),
+            ("zed", "Zed", "Zed.app"),
+            ("sublime", "Sublime Text", "Sublime Text.app"),
+            ("bbedit", "BBEdit", "BBEdit.app"),
+            ("xcode", "Xcode", "Xcode.app"),
+        ];
+
+        for (id, name, bundle) in mac_candidates {
+            if let Some(found) = bases.iter().map(|b| b.join(bundle)).find(|p| p.exists()) {
+                apps.push(ExternalApp {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    path: found.to_string_lossy().to_string(),
+                });
+            }
+        }
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let linux_candidates = [
+            ("vscode", "Visual Studio Code", "code"),
+            ("gedit", "Text Editor (gedit)", "gedit"),
+            ("kate", "Kate", "kate"),
+            ("sublime", "Sublime Text", "subl"),
+        ];
+        for (id, name, bin) in linux_candidates {
+            if let Ok(status) = std::process::Command::new("which").arg(bin).output() {
+                if status.status.success() {
+                    apps.push(ExternalApp {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        path: bin.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    apps
+}
+
+#[tauri::command]
+pub fn reveal_in_os_explorer(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if !target.exists() {
+        return Err(format!("Path does not exist: {}", path));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path))
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {}", e))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Finder: {}", e))?;
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let dir = target.parent().unwrap_or(target);
+        open::that(dir).map_err(|e| format!("Failed to open folder: {}", e))
+    }
+}
+
+#[tauri::command]
+pub fn open_with_app(path: String, app_id: String, app_path: String) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err(format!("File does not exist: {}", path));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if app_id == "windows-open-with" {
+            std::process::Command::new("rundll32.exe")
+                .args(["shell32.dll,OpenAs_RunDLL", &path])
+                .spawn()
+                .map_err(|e| format!("Failed to open Windows app picker: {}", e))?;
+        } else {
+            std::process::Command::new(&app_path)
+                .arg(&path)
+                .spawn()
+                .map_err(|e| format!("Failed to launch '{}': {}", app_path, e))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app_id;
+        std::process::Command::new("open")
+            .args(["-a", &app_path, &path])
+            .spawn()
+            .map_err(|e| format!("Failed to launch '{}': {}", app_path, e))?;
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let _ = app_id;
+        std::process::Command::new(&app_path)
+            .arg(&path)
+            .spawn()
+            .map_err(|e| format!("Failed to launch '{}': {}", app_path, e))?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,5 +802,21 @@ mod tests {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let segs = build_segments(&home);
         assert!(!segs.is_empty());
+    }
+
+    #[test]
+    fn test_read_write_text_file_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("filesangam_test_{}.txt", uuid::Uuid::new_v4()));
+        let path_str = tmp.to_string_lossy().to_string();
+        write_text_file(path_str.clone(), "hello\nworld".to_string()).unwrap();
+        let read_back = read_text_file(path_str.clone()).unwrap();
+        assert_eq!(read_back, "hello\nworld");
+
+        let bin_path = std::env::temp_dir().join(format!("filesangam_bin_{}.bin", uuid::Uuid::new_v4()));
+        fs::write(&bin_path, [0u8, 159u8, 146u8]).unwrap();
+        assert!(read_text_file(bin_path.to_string_lossy().to_string()).is_err());
+
+        let _ = fs::remove_file(tmp);
+        let _ = fs::remove_file(bin_path);
     }
 }

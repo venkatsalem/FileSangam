@@ -1,4 +1,4 @@
-import { Plus, X, Folder } from "lucide-react";
+import { FileCode2, Folder, Plus, X } from "lucide-react";
 import type { TabState } from "../types/explorer";
 
 interface TabBarProps {
@@ -26,6 +26,8 @@ export function TabBar({
       <div className="tab-list">
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
+          const isEditor = tab.kind === "editor";
+          const isDirty = Boolean(isEditor && tab.editorDirty);
           return (
             <div
               key={tab.id}
@@ -41,19 +43,29 @@ export function TabBar({
               }}
               title={tab.path || tab.title}
             >
-              <Folder size={13} className="tab-icon" />
+              {isEditor ? (
+                <FileCode2 size={13} className="tab-icon editor" />
+              ) : (
+                <Folder size={13} className="tab-icon" />
+              )}
               <span className="tab-title">{tab.title || "Home"}</span>
+              {isDirty && (
+                <span className="tab-dirty-dot" title="Unsaved changes">
+                  ●
+                </span>
+              )}
               {tabs.length > 1 && (
                 <button
                   type="button"
                   className="tab-close"
                   aria-label={`Close ${tab.title}`}
+                  title={`Close ${tab.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseTab(tab.id);
                   }}
                 >
-                  <X size={12} />
+                  <X size={14} strokeWidth={2.5} />
                 </button>
               )}
             </div>
@@ -67,7 +79,7 @@ export function TabBar({
           title="New Tab (Ctrl/Cmd+T)"
           aria-label="New Tab"
         >
-          <Plus size={14} />
+          <Plus size={15} strokeWidth={2.25} />
         </button>
       </div>
     </div>

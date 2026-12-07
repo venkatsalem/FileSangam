@@ -65,6 +65,36 @@ export async function openEntry(path: string): Promise<void> {
   return invoke<void>("open_entry", { path });
 }
 
+export async function readTextFile(path: string): Promise<string> {
+  return invoke<string>("read_text_file", { path });
+}
+
+export interface ExternalApp {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export async function writeTextFile(path: string, content: string): Promise<void> {
+  return invoke<void>("write_text_file", { path, content });
+}
+
+export async function listExternalApps(): Promise<ExternalApp[]> {
+  return invoke<ExternalApp[]>("list_external_apps");
+}
+
+export async function revealInOsExplorer(path: string): Promise<void> {
+  return invoke<void>("reveal_in_os_explorer", { path });
+}
+
+export async function openWithApp(
+  path: string,
+  appId: string,
+  appPath: string
+): Promise<void> {
+  return invoke<void>("open_with_app", { path, appId, appPath });
+}
+
 export async function ptySpawn(cwd: string, cols: number, rows: number): Promise<string> {
   return invoke<string>("pty_spawn", {
     cwd,
