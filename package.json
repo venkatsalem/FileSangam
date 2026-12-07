@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "clean": "node scripts/clean.mjs",
+    "shortcut": "node scripts/create-shortcut.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
