@@ -59,3 +59,22 @@ npm install
 npm run tauri dev      # Run in development
 npm run tauri build    # Build .exe / .msi installer
 ```
+
+## Desktop Shortcuts & Clean Build
+
+Create desktop and app-menu shortcuts (automatically runs a Tauri release build if the binary/app bundle is not built yet):
+
+```bash
+npm run shortcut                  # Desktop + Start Menu (Windows) or /Applications + Desktop alias (macOS)
+npm run shortcut -- --build       # Force rebuild before creating/updating shortcuts
+npm run shortcut -- --desktop     # Desktop shortcut/alias only
+npm run shortcut -- --startmenu   # Start Menu shortcut only (Windows)
+npm run shortcut -- --applications # Install into /Applications only (macOS)
+```
+
+Clean build artifacts:
+
+```bash
+npm run clean                     # Remove dist and Rust build artifacts (src-tauri/target)
+npm run clean -- --keep-rust      # Remove dist/ bundles while keeping Rust target cache
+```
