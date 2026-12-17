@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EditorPane } from "./components/EditorPane";
 import { FileList } from "./components/FileList";
 import { Sidebar } from "./components/Sidebar";
@@ -34,7 +34,9 @@ export function App() {
   const [promptDialog, setPromptDialog] = useState<PromptDialogState | null>(null);
   const [promptValue, setPromptValue] = useState("");
   const [promptError, setPromptError] = useState<string | null>(null);
+  const [promptSubmitting, setPromptSubmitting] = useState(false);
   const [unsavedCloseTabId, setUnsavedCloseTabId] = useState<string | null>(null);
+  const promptInputRef = useRef<HTMLInputElement>(null);
 
   const isMac = explorer.platform === "macos";
   const isEditorActive = explorer.activeTab.kind === "editor";
@@ -51,10 +53,31 @@ export function App() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!promptDialog) return;
+    const dialogKind = promptDialog.kind;
+    const initialVal = promptDialog.defaultValue;
+    const raf = requestAnimationFrame(() => {
+      const input = promptInputRef.current;
+      if (!input) return;
+      input.focus();
+      if (dialogKind === "file") {
+        const dotIdx = initialVal.lastIndexOf(".");
+        if (dotIdx > 0) {
+          input.setSelectionRange(0, dotIdx);
+          return;
+        }
+      }
+      input.select();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [promptDialog]);
+
   const openCreatePrompt = useCallback((kind: "folder" | "file") => {
     const defaultValue = kind === "folder" ? "New Folder" : "untitled.txt";
     setPromptValue(defaultValue);
     setPromptError(null);
+    setPromptSubmitting(false);
     setPromptDialog({
       kind,
       title: kind === "folder" ? "New Folder" : "New File",
@@ -66,6 +89,7 @@ export function App() {
     const defaultValue = explorerTab.path || "";
     setPromptValue(defaultValue);
     setPromptError(null);
+    setPromptSubmitting(false);
     setPromptDialog({
       kind: "quickAccess",
       title: "Add Directory to Quick Access",
@@ -74,7 +98,9 @@ export function App() {
   }, [explorerTab.path]);
 
   const submitPrompt = async () => {
-    if (!promptDialog) return;
+    if (!promptDialog || promptSubmitting) return;
+    setPromptSubmitting(true);
+    setPromptError(null);
     try {
       if (promptDialog.kind === "folder") {
         await explorer.createFolderAction(promptValue);
@@ -86,6 +112,8 @@ export function App() {
       setPromptDialog(null);
     } catch (err) {
       setPromptError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPromptSubmitting(false);
     }
   };
 
@@ -336,6 +364,8 @@ export function App() {
               onEditFile={explorer.openFileForEdit}
               onFocusFilter={() => setFocusFilterSignal((n) => n + 1)}
               focusListSignal={focusListSignal}
+              onNewFolder={() => openCreatePrompt("folder")}
+              onNewFile={() => openCreatePrompt("file")}
               onPinQuickAccess={(dirPath) => {
                 explorer.addQuickAccess(dirPath).catch((err) => {
                   explorer.flashStatus(err instanceof Error ? err.message : String(err));
@@ -363,22 +393,24 @@ export function App() {
       />
 
       {promptDialog && (
-        <div className="modal-backdrop" onClick={() => setPromptDialog(null)}>
+        <div className="modal-backdrop" onClick={() => !promptSubmitting && setPromptDialog(null)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3>{promptDialog.title}</h3>
             <input
+              ref={promptInputRef}
               autoFocus
               className="modal-input"
               value={promptValue}
               placeholder={
                 promptDialog.kind === "quickAccess" ? "Enter directory path..." : undefined
               }
+              disabled={promptSubmitting}
               onChange={(e) => setPromptValue(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
                   submitPrompt();
-                } else if (e.key === "Escape") {
+                } else if (e.key === "Escape" && !promptSubmitting) {
                   e.preventDefault();
                   setPromptDialog(null);
                 }
@@ -389,11 +421,17 @@ export function App() {
               <button
                 type="button"
                 className="btn-secondary"
+                disabled={promptSubmitting}
                 onClick={() => setPromptDialog(null)}
               >
                 Cancel
               </button>
-              <button type="button" className="btn-primary" onClick={submitPrompt}>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={promptSubmitting}
+                onClick={submitPrompt}
+              >
                 {promptDialog.kind === "quickAccess" ? "Pin" : "Create"}
               </button>
             </div>

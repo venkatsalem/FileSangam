@@ -733,12 +733,24 @@ button:disabled {
   font-size: 12.5px;
 }
 
-.ctx-item:hover {
+.ctx-item:not(:disabled):hover {
   background: var(--bg-hover);
+}
+
+.ctx-item:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .ctx-item.danger {
   color: var(--danger);
+}
+
+.ctx-shortcut {
+  margin-left: auto;
+  padding-left: 14px;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .ctx-sep {

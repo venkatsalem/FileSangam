@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   File,
   FileCode2,
   FileImage,
+  FilePlus,
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   Pencil,
   Pin,
   Terminal,
@@ -37,6 +39,8 @@ interface FileListProps {
   onOpenTerminalHere: (dirPath: string) => void;
   onEditFile: (filePath: string) => void;
   onPinQuickAccess: (dirPath: string) => void;
+  onNewFolder: () => void;
+  onNewFile: () => void;
   onFocusFilter: () => void;
   focusListSignal: number;
   currentPath: string;
@@ -82,6 +86,8 @@ export function FileList({
   onOpenTerminalHere,
   onEditFile,
   onPinQuickAccess,
+  onNewFolder,
+  onNewFile,
   onFocusFilter,
   focusListSignal,
   currentPath,
@@ -89,9 +95,11 @@ export function FileList({
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const [typeAheadQuery, setTypeAheadQuery] = useState("");
   const lastAnchorRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const typeAheadTimerRef = useRef<number | null>(null);
@@ -117,13 +125,52 @@ export function FileList({
 
   useEffect(() => {
     if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    window.addEventListener("click", close);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("blur", close);
+    const onPointerDown = (e: MouseEvent) => {
+      if (contextMenuRef.current?.contains(e.target as Node)) return;
+      setContextMenu(null);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setContextMenu(null);
+        listRef.current?.focus();
+      }
+    };
+    const close = () => setContextMenu(null);
+    window.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu) return;
+    const el = contextMenuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    let left = contextMenu.x;
+    let top = contextMenu.y;
+
+    if (left + rect.width + pad > window.innerWidth) {
+      left = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (top + rect.height + pad > window.innerHeight) {
+      const flipped = contextMenu.y - rect.height;
+      top =
+        flipped >= pad
+          ? flipped
+          : Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+
+    setMenuPos({ left, top });
   }, [contextMenu]);
 
   useEffect(() => {
@@ -365,12 +412,13 @@ export function FileList({
       className="file-list-container"
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setContextMenu({ x: e.clientX, y: e.clientY, entry: null });
-      }}
     >
-      <div className="file-list-header">
+      <div
+        className="file-list-header"
+        onContextMenu={(e) => {
+          e.preventDefault();
+        }}
+      >
         <button type="button" className="col-header col-name" onClick={() => onSort("name")}>
           <span>Name</span>
           {renderSortIcon("name")}
@@ -397,7 +445,18 @@ export function FileList({
         </button>
       </div>
 
-      <div className="file-list-body" onClick={() => onSelect([])}>
+      <div
+        className="file-list-body"
+        onClick={() => onSelect([])}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelect([]);
+          listRef.current?.focus();
+          setMenuPos({ left: e.clientX, top: e.clientY });
+          setContextMenu({ x: e.clientX, y: e.clientY, entry: null });
+        }}
+      >
         {error && <div className="list-banner error">{error}</div>}
         {loading && entries.length === 0 && (
           <div className="list-banner">Loading directory...</div>
@@ -439,6 +498,7 @@ export function FileList({
                 if (!selectedSet.has(entry.path)) {
                   onSelect([entry.path]);
                 }
+                setMenuPos({ left: e.clientX, top: e.clientY });
                 setContextMenu({ x: e.clientX, y: e.clientY, entry });
               }}
             >
@@ -499,10 +559,41 @@ export function FileList({
 
       {contextMenu && (
         <div
+          ref={contextMenuRef}
           className="context-menu"
-          style={{ top: contextMenu.y, left: contextMenu.x }}
+          style={{ top: menuPos.top, left: menuPos.left }}
           onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
         >
+          {!contextMenu.entry && (
+            <>
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={!currentPath}
+                onClick={() => {
+                  setContextMenu(null);
+                  onNewFolder();
+                }}
+              >
+                <FolderPlus size={14} />
+                <span>New Folder</span>
+                <span className="ctx-shortcut">{isMac ? "⌘⇧N" : "Ctrl+Shift+N"}</span>
+              </button>
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={!currentPath}
+                onClick={() => {
+                  setContextMenu(null);
+                  onNewFile();
+                }}
+              >
+                <FilePlus size={14} />
+                <span>New File</span>
+              </button>
+            </>
+          )}
           {contextMenu.entry && (
             <>
               {!contextMenu.entry.isDir && (
@@ -578,16 +669,20 @@ export function FileList({
             </>
           )}
           {clipboard && clipboard.paths.length > 0 && (
-            <button
-              type="button"
-              className="ctx-item"
-              onClick={() => {
-                onPaste();
-                setContextMenu(null);
-              }}
-            >
-              <span>Paste ({clipboard.paths.length})</span>
-            </button>
+            <>
+              {!contextMenu.entry && <div className="ctx-sep" />}
+              <button
+                type="button"
+                className="ctx-item"
+                disabled={!currentPath}
+                onClick={() => {
+                  onPaste();
+                  setContextMenu(null);
+                }}
+              >
+                <span>Paste ({clipboard.paths.length})</span>
+              </button>
+            </>
           )}
           {contextMenu.entry && (
             <>
@@ -617,6 +712,7 @@ export function FileList({
           <button
             type="button"
             className="ctx-item"
+            disabled={!contextMenu.entry?.isDir && !currentPath}
             onClick={() => {
               const targetDir = contextMenu.entry?.isDir
                 ? contextMenu.entry.path

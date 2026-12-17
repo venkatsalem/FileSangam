@@ -352,16 +352,55 @@ fn validate_single_name(name: &str) -> Result<String, String> {
     if trimmed == "." || trimmed == ".." {
         return Err("Invalid name".to_string());
     }
+    if trimmed.contains('\0') {
+        return Err("Name contains invalid null character".to_string());
+    }
     if trimmed.contains('/') || trimmed.contains('\\') {
         return Err("Name cannot contain path separators".to_string());
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        if trimmed
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 0x20)
+        {
+            return Err("Name contains characters not allowed on Windows (< > : \" / \\ | ? *)".to_string());
+        }
+        if trimmed.ends_with('.') {
+            return Err("Name cannot end with a period on Windows".to_string());
+        }
+        let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+        let is_reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL"
+                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+                | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        );
+        if is_reserved {
+            return Err(format!("'{}' is a reserved device name on Windows", stem));
+        }
+    }
+
     Ok(trimmed.to_string())
+}
+
+fn resolve_writable_parent(parent: &str) -> Result<PathBuf, String> {
+    let normalized = normalize_input_path(parent);
+    if !normalized.exists() {
+        return Err(format!("Parent directory does not exist: {}", normalized.display()));
+    }
+    if !normalized.is_dir() {
+        return Err(format!("Parent path is not a directory: {}", normalized.display()));
+    }
+    Ok(canonical_display_path(&normalized))
 }
 
 #[tauri::command]
 pub fn create_dir(parent: String, name: String) -> Result<String, String> {
     let clean = validate_single_name(&name)?;
-    let target = Path::new(&parent).join(&clean);
+    let parent_dir = resolve_writable_parent(&parent)?;
+    let target = parent_dir.join(&clean);
     if target.exists() {
         return Err(format!("'{}' already exists", clean));
     }
@@ -372,7 +411,8 @@ pub fn create_dir(parent: String, name: String) -> Result<String, String> {
 #[tauri::command]
 pub fn create_file(parent: String, name: String) -> Result<String, String> {
     let clean = validate_single_name(&name)?;
-    let target = Path::new(&parent).join(&clean);
+    let parent_dir = resolve_writable_parent(&parent)?;
+    let target = parent_dir.join(&clean);
     if target.exists() {
         return Err(format!("'{}' already exists", clean));
     }
@@ -795,6 +835,30 @@ mod tests {
         assert!(validate_single_name("..").is_err());
         assert!(validate_single_name("a/b").is_err());
         assert!(validate_single_name(r"a\b").is_err());
+        assert!(validate_single_name("a\0b").is_err());
+        #[cfg(target_os = "windows")]
+        {
+            assert!(validate_single_name("bad:name").is_err());
+            assert!(validate_single_name("trailing.").is_err());
+            assert!(validate_single_name("CON.txt").is_err());
+        }
+    }
+
+    #[test]
+    fn test_create_dir_and_file() {
+        let base = std::env::temp_dir().join(format!("filesangam_create_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let base_str = base.to_string_lossy().to_string();
+
+        let dir_path = create_dir(base_str.clone(), "  my-folder  ".to_string()).unwrap();
+        assert!(Path::new(&dir_path).is_dir());
+        assert!(create_dir(base_str.clone(), "my-folder".to_string()).is_err());
+
+        let file_path = create_file(base_str.clone(), "notes.txt".to_string()).unwrap();
+        assert!(Path::new(&file_path).is_file());
+        assert!(create_file(base_str, "notes.txt".to_string()).is_err());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

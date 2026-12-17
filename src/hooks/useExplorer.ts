@@ -619,9 +619,14 @@ export function useExplorer() {
     async (name: string) => {
       const targetDir = activeExplorerTab.path;
       if (!targetDir) return;
-      const created = await createDir(targetDir, name);
+      const trimmed = name.trim();
+      const created = await createDir(targetDir, trimmed);
       await refresh(activeExplorerTab.id, [created]);
-      flashStatus(`Created folder "${name}"`);
+      const hiddenNote =
+        trimmed.startsWith(".") && !showHiddenRef.current
+          ? " (hidden — toggle Show Hidden to view)"
+          : "";
+      flashStatus(`Created folder "${trimmed}"${hiddenNote}`);
     },
     [activeExplorerTab.id, activeExplorerTab.path, flashStatus, refresh]
   );
@@ -630,9 +635,14 @@ export function useExplorer() {
     async (name: string) => {
       const targetDir = activeExplorerTab.path;
       if (!targetDir) return;
-      const created = await createFile(targetDir, name);
+      const trimmed = name.trim();
+      const created = await createFile(targetDir, trimmed);
       await refresh(activeExplorerTab.id, [created]);
-      flashStatus(`Created file "${name}"`);
+      const hiddenNote =
+        trimmed.startsWith(".") && !showHiddenRef.current
+          ? " (hidden — toggle Show Hidden to view)"
+          : "";
+      flashStatus(`Created file "${trimmed}"${hiddenNote}`);
     },
     [activeExplorerTab.id, activeExplorerTab.path, flashStatus, refresh]
   );
